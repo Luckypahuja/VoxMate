@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import AgoraRTC from "agora-rtc-sdk-ng";
 import VoiceOrb from "../components/VoiceOrb";
-import { startCallingBuddy, stopCallingBuddy } from "../services/api";
+import { startCallingBuddy, stopCallingBuddy, getCallingBuddyStatus } from "../services/api";
 
 const SPEECH_THRESHOLD = 5;
 const SPEECH_END_DELAY_MS = 1200;
@@ -77,6 +77,22 @@ export default function CallingBuddy({ navigate }) {
       cleanup();
     };
   }, []);
+
+  useEffect(() => {
+    if (!session.current?.session_id) return undefined;
+    const pollStatus = async () => {
+      try {
+        const update = await getCallingBuddyStatus();
+        if (update?.state === "working" || update?.state === "completed" || update?.state === "failed") {
+          setNotice(update.message);
+          if (update.state === "working") setState("working");
+        }
+      } catch (_) { /* Status is supplemental; voice remains usable. */ }
+    };
+    const timer = setInterval(pollStatus, 500);
+    pollStatus();
+    return () => clearInterval(timer);
+  }, [state]);
 
   const start = async () => {
     try {

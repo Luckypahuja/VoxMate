@@ -15,6 +15,7 @@ from routes.calling_buddy import router as calling_buddy_router
 from routes.sign_seeker import router as sign_seeker_router
 
 from mcp_server import mcp, mcp_app
+from services.browser_service import BrowserService
 
 
 Base.metadata.create_all(bind=engine)
@@ -69,6 +70,12 @@ def health_check():
     return {
         "status": "healthy"
     }
+
+
+@app.get("/api/calling-buddy/status")
+def calling_buddy_status():
+    """Actual automation state, updated by the MCP worker (no client-side timer)."""
+    return BrowserService.get_instance().live_status
 
 
 @app.post(

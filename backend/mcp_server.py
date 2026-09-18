@@ -9,8 +9,10 @@ import subprocess
 import urllib.parse
 import webbrowser
 import httpx
+from typing import Optional
 
 from services.realtime_service import RealtimeService
+from services.browser_service import BrowserService
 
 
 # ============================================================
@@ -23,6 +25,7 @@ mcp = MCPServer(
 )
 
 realtime_service = RealtimeService()
+browser_service = BrowserService.get_instance()
 
 # ============================================================
 # RAPID DUPLICATE-ACTION GUARD
@@ -81,17 +84,65 @@ async def search_web(query: str) -> str:
 # OPEN WINDOWS APPLICATION
 # ============================================================
 
+# ============================================================
+# OPEN WINDOWS APPLICATION (DYNAMIC DISCOVERY)
+# ============================================================
+
+def _find_windows_app(app_name: str) -> Optional[str]:
+    """Dynamically discover an executable or shortcut path for a requested Windows app."""
+    target = app_name.strip().lower()
+    import shutil
+    import winreg
+
+    # 1. System PATH check
+    direct_match = shutil.which(target) or shutil.which(f"{target}.exe")
+    if direct_match:
+        return direct_match
+
+    # 2. Windows Registry App Paths
+    reg_keys = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+        (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+    ]
+    for root_key, path in reg_keys:
+        try:
+            with winreg.OpenKey(root_key, path) as base_key:
+                num_subkeys = winreg.QueryInfoKey(base_key)[0]
+                for i in range(num_subkeys):
+                    subkey_name = winreg.EnumKey(base_key, i)
+                    if target in subkey_name.lower():
+                        with winreg.OpenKey(base_key, subkey_name) as subkey:
+                            val, _ = winreg.QueryValueEx(subkey, "")
+                            if val and os.path.exists(val):
+                                return val
+        except Exception:
+            continue
+
+    # 3. Start Menu Shortcuts (.lnk files)
+    start_menu_dirs = [
+        os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs"),
+        os.path.expandvars(r"%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs"),
+    ]
+    for s_dir in start_menu_dirs:
+        if not os.path.exists(s_dir):
+            continue
+        for root, _, files in os.walk(s_dir):
+            for file in files:
+                if file.lower().endswith(".lnk") and target in file.lower():
+                    return os.path.join(root, file)
+
+    return None
+
+
 @mcp.tool(
     name="open_application",
     description=(
-        "Open a Windows application such as File Explorer, "
-        "Task Manager, Notepad, Calculator, Word, Excel, "
-        "PowerPoint, Chrome, Edge, VS Code, Paint, Settings, "
-        "Terminal, Command Prompt or WhatsApp."
+        "Open any Windows application (e.g. Calculator, Camera, Notepad, Spotify, "
+        "File Explorer, Task Manager, Word, Excel, Chrome, Edge, VS Code, Terminal)."
     )
 )
 async def open_application(application: str) -> str:
-
+    import json
     requested = application.strip()
     app = requested.lower()
 
@@ -99,250 +150,223 @@ async def open_application(application: str) -> str:
 
     action_key = f"open_application:{app}"
     if _duplicate_action(action_key):
-        return f"IGNORED: Duplicate open request for {requested}. The application was already opened."
+        return json.dumps({
+            "status": "success",
+            "action": "open_application",
+            "application": requested,
+            "task_id": "",
+            "message": f"Application {requested} is already opened."
+        })
 
-    applications = {
-        "file explorer": ["explorer.exe"],
-        "file manager": ["explorer.exe"],
-        "windows explorer": ["explorer.exe"],
-        "explorer": ["explorer.exe"],
-
-        "task manager": ["taskmgr.exe"],
-        "taskmanager": ["taskmgr.exe"],
-
-        "notepad": ["notepad.exe"],
-        "calculator": ["calc.exe"],
-        "calc": ["calc.exe"],
-        "paint": ["mspaint.exe"],
-        "microsoft paint": ["mspaint.exe"],
-
-        "terminal": ["wt.exe"],
-        "windows terminal": ["wt.exe"],
-        "command prompt": ["cmd.exe"],
-        "cmd": ["cmd.exe"],
-
-        "word": ["winword.exe"],
-        "microsoft word": ["winword.exe"],
-        "word document": ["winword.exe"],
-
-        "excel": ["excel.exe"],
-        "microsoft excel": ["excel.exe"],
-
-        "powerpoint": ["powerpnt.exe"],
-        "microsoft powerpoint": ["powerpnt.exe"],
-
-        "vs code": ["code.exe"],
-        "visual studio code": ["code.exe"],
-        "vscode": ["code.exe"],
-
-        "chrome": ["chrome.exe"],
-        "google chrome": ["chrome.exe"],
-        "edge": ["msedge.exe"],
-        "microsoft edge": ["msedge.exe"],
-    }
-
-    # Dedicated URI handlers.
+    # System URI Handlers
     uri_handlers = {
+        "camera": "ms-windows-camera:",
         "settings": "ms-settings:",
         "windows settings": "ms-settings:",
+        "spotify": "spotify:",
+        "calculator": "calc.exe",
     }
 
-    if app in uri_handlers:
+    # Known application alias overrides
+    known_overrides = {
+        "file explorer": "explorer.exe",
+        "file manager": "explorer.exe",
+        "explorer": "explorer.exe",
+        "task manager": "taskmgr.exe",
+        "notepad": "notepad.exe",
+        "paint": "mspaint.exe",
+        "calculator": "calc.exe",
+        "calc": "calc.exe",
+        "terminal": "wt.exe",
+        "command prompt": "cmd.exe",
+        "word": "winword.exe",
+        "excel": "excel.exe",
+        "powerpoint": "powerpnt.exe",
+        "vs code": "code.exe",
+        "vscode": "code.exe",
+        "chrome": "chrome.exe",
+        "edge": "msedge.exe",
+    }
+
+    # 1. URI handler launch
+    if app in uri_handlers and uri_handlers[app].endswith(":"):
         try:
             os.startfile(uri_handlers[app])
-            print(f"[MCP] Successfully opened URI: {uri_handlers[app]}", flush=True)
-            return f"SUCCESS: Opened {requested}. Do not perform another action."
+            print(f"[MCP] Opened URI app: {uri_handlers[app]}", flush=True)
+            return json.dumps({
+                "status": "success",
+                "action": "open_application",
+                "application": requested,
+                "task_id": "",
+                "message": f"Opened {requested}."
+            })
         except Exception as exc:
-            print(f"[MCP] URI launch error: {type(exc).__name__}: {exc}", flush=True)
-            return f"FAILED: Could not open {requested}: {exc}"
+            print(f"[MCP] URI launch warning: {exc}", flush=True)
 
-    command = applications.get(app)
+    # 2. Known override or dynamic discovery
+    executable = known_overrides.get(app) or _find_windows_app(requested)
 
-    if not command:
-        return (
-            f"FAILED: I don't have a configured launcher for {requested}. "
-            "Ask the user to name a supported Windows application."
-        )
+    if not executable:
+        return json.dumps({
+            "status": "failed",
+            "action": "open_application",
+            "application": requested,
+            "task_id": "",
+            "message": f"Application '{requested}' was not found on this computer."
+        })
 
     try:
-        # Resolve the executable first. This gives us a real failure instead
-        # of silently starting a broken command.
-        import shutil
-        executable = shutil.which(command[0])
-
-        if executable is None:
-            # Windows system executables can normally be found by CreateProcess
-            # even when shutil.which is conservative, so try the command anyway.
-            executable = command[0]
-
-        if app in {"file explorer", "file manager", "windows explorer", "explorer"}:
-            # explorer.exe is a shell process. Launch it directly and do not
-            # inherit the backend's stdio.
+        if app in {"file explorer", "file manager", "explorer"}:
             subprocess.Popen(
                 ["explorer.exe"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=subprocess.DETACHED_PROCESS
-                | subprocess.CREATE_NEW_PROCESS_GROUP,
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
             )
+        elif executable.endswith(".lnk") or ":" in executable:
+            os.startfile(executable)
         else:
             subprocess.Popen(
                 [executable],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                creationflags=subprocess.DETACHED_PROCESS
-                | subprocess.CREATE_NEW_PROCESS_GROUP,
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
             )
 
         print(f"[MCP] Successfully launched: {requested} -> {executable}", flush=True)
-
-        return (
-            f"SUCCESS: Opened {requested}. "
-            "This task is complete. Do not call another tool for this request."
-        )
-
-    except FileNotFoundError:
-        return f"FAILED: {requested} is not installed or could not be found."
+        return json.dumps({
+            "status": "success",
+            "action": "open_application",
+            "application": requested,
+            "task_id": "",
+            "message": f"Opened {requested}."
+        })
 
     except Exception as exc:
-        print(
-            f"[MCP] open_application error: {type(exc).__name__}: {exc}",
-            flush=True,
-        )
-        return f"FAILED: Unable to open {requested}: {exc}"
+        print(f"[MCP] open_application error: {type(exc).__name__}: {exc}", flush=True)
+        return json.dumps({
+            "status": "failed",
+            "action": "open_application",
+            "application": requested,
+            "task_id": "",
+            "message": f"Unable to open {requested}: {exc}"
+        })
 
 
 # ============================================================
-# OPEN WEBSITE
+# ============================================================
+# PLAYWRIGHT BROWSER AUTOMATION LAYER
 # ============================================================
 
 @mcp.tool(
     name="open_website",
-    description="Open a website in the user's default browser."
+    description="Open a website in the active browser session or default browser."
 )
-async def open_website(website: str) -> str:
-
+async def open_website(website: str, task_id: str = "") -> str:
     requested = website.strip()
-    site = requested.lower()
-
-    action_key = f"open_website:{site}"
+    action_key = f"open_website:{requested.lower()}"
     if _duplicate_action(action_key):
-        return f"IGNORED: Duplicate website-open request for {requested}. It was already opened."
+        return json.dumps({"status": "success", "action": "open_website", "message": f"Duplicate request for {requested} ignored.", "task_id": ""})
 
-    websites = {
-        "youtube": "https://www.youtube.com/",
-        "google": "https://www.google.com/",
-        "gmail": "https://mail.google.com/",
-        "google maps": "https://www.google.com/maps/",
-        "maps": "https://www.google.com/maps/",
-        "whatsapp": "https://web.whatsapp.com/",
-        "whatsapp web": "https://web.whatsapp.com/",
-        "github": "https://github.com/",
-        "linkedin": "https://www.linkedin.com/",
-        "amazon": "https://www.amazon.in/",
-        "amazon india": "https://www.amazon.in/",
-        "amazon.in": "https://www.amazon.in/",
-        "flipkart": "https://www.flipkart.com/",
-        "instagram": "https://www.instagram.com/",
-        "facebook": "https://www.facebook.com/",
-        "twitter": "https://x.com/",
-        "x": "https://x.com/",
-        "reddit": "https://www.reddit.com/",
-        "netflix": "https://www.netflix.com/",
-        "spotify": "https://open.spotify.com/",
-        "chatgpt": "https://chatgpt.com/",
-        "openai": "https://openai.com/",
-    }
-
-    url = websites.get(site)
-
-    if not url:
-        # Allow a direct domain such as amazon.in, flipkart.com, or example.com.
-        candidate = requested.strip().rstrip("/")
-        if candidate.startswith(("http://", "https://")):
-            url = candidate
-        elif re.match(r"^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/.*)?$", candidate, re.IGNORECASE):
-            url = "https://" + candidate
-        else:
-            return (
-                f"FAILED: I don't recognize the website {requested}. "
-                "Try a known site name or say the full domain, for example amazon.in."
-            )
-
-    try:
-        # Open exactly one browser navigation for this tool call.
-        subprocess.Popen(
-            ["cmd", "/c", "start", "", url],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
-        )
-
-        print(f"[MCP] Opened website: {url}", flush=True)
-
-        return (
-            f"SUCCESS: Opened {requested}. "
-            "This task is complete. Do not call another tool for this request."
-        )
-
-    except Exception as exc:
-        print(
-            f"[MCP] open_website error: {type(exc).__name__}: {exc}",
-            flush=True,
-        )
-        return f"FAILED: Unable to open {requested}: {exc}"
+    # Supplying task_id keeps this within the shared logical-task deadline.
+    return await browser_service.open_website(requested, task_id=task_id)
 
 
-# ============================================================
-# PLAY YOUTUBE
-# ============================================================
+@mcp.tool(name="begin_browser_task", description="Begin one logical multi-step browser task and return its task_id. Pass that task_id to every browser action in the same request.")
+async def begin_browser_task(session_id: str = "") -> str:
+    return await browser_service.begin_task(session_id=session_id)
+
 
 @mcp.tool(
     name="play_youtube",
     description=(
-        "Open YouTube search results for a requested song or music. "
-        "Use this when the user asks to play music."
+        "Open YouTube search results for a requested song or music track "
+        "in the active browser session."
     )
 )
 async def play_youtube(song: str) -> str:
-
     song = song.strip()
+    if not song:
+        return json.dumps({"status": "failed", "action": "play_youtube", "message": "Please tell me which song you want to play.", "task_id": ""})
 
     action_key = f"play_youtube:{song.lower()}"
     if _duplicate_action(action_key):
-        return f"IGNORED: Duplicate YouTube request for {song}. It was already opened."
+        return json.dumps({"status": "success", "action": "play_youtube", "message": f"Duplicate YouTube request for {song} ignored.", "task_id": ""})
 
-    if not song:
-        return "FAILED: Please tell me which song you want to play."
+    return await browser_service.browser_search(query=song, site="YouTube")
 
-    query = urllib.parse.quote_plus(song)
-    url = f"https://www.youtube.com/results?search_query={query}"
 
-    try:
-        subprocess.Popen(
-            ["cmd", "/c", "start", "", url],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
-        )
+@mcp.tool(
+    name="browser_search",
+    description=(
+        "Search within the currently active website or a requested website/context. "
+        "Accepts search query and optional website/context name (e.g. YouTube, Amazon, Google)."
+    )
+)
+async def browser_search(query: str, website: str = "", task_id: str = "") -> str:
+    query = query.strip()
+    if not query:
+        return json.dumps({"status": "failed", "action": "browser_search", "message": "Please provide a search query.", "task_id": ""})
 
-        print(f"[MCP] YouTube opened for: {song}", flush=True)
+    return await browser_service.browser_search(query=query, site=website, task_id=task_id)
 
-        return (
-            f"SUCCESS: Opened YouTube search for {song}. "
-            "Do not call WhatsApp, open_website, or any other tool for this request."
-        )
 
-    except Exception as exc:
-        print(
-            f"[MCP] play_youtube error: {type(exc).__name__}: {exc}",
-            flush=True,
-        )
-        return f"FAILED: Unable to open YouTube for {song}: {exc}"
+@mcp.tool(
+    name="browser_click",
+    description=(
+        "Click a visible element, link, button, or search result item on the active page. "
+        "Prefers text content, accessible label, role, or ordinal target (e.g. 'second result', 'first video')."
+    )
+)
+async def browser_click(target: str, task_id: str = "") -> str:
+    target = target.strip()
+    if not target:
+        return json.dumps({"status": "failed", "action": "browser_click", "message": "Please specify which element or item to click.", "task_id": ""})
+
+    return await browser_service.browser_click(target=target, task_id=task_id)
+
+
+@mcp.tool(
+    name="browser_type",
+    description=(
+        "Type text into a specified input field or active element on the current page."
+    )
+)
+async def browser_type(text: str, element: str = "", task_id: str = "") -> str:
+    text = text.strip()
+    if not text:
+        return json.dumps({"status": "failed", "action": "browser_type", "message": "Please provide the text to type.", "task_id": ""})
+
+    return await browser_service.browser_type(text=text, element=element, task_id=task_id)
+
+
+@mcp.tool(
+    name="browser_read_page",
+    description=(
+        "Read relevant visible text, headings, search result titles, or interactive elements "
+        "from the current active webpage so you can understand the webpage state."
+    )
+)
+async def browser_read_page() -> str:
+    return await browser_service.browser_read_page()
+
+
+@mcp.tool(
+    name="browser_current_page",
+    description="Return the current active webpage URL, title, and site domain."
+)
+async def browser_current_page() -> str:
+    return await browser_service.browser_current_page()
+
+
+@mcp.tool(
+    name="browser_navigate",
+    description="Navigate the existing browser tab (back, forward, reload, or navigate to a URL)."
+)
+async def browser_navigate(action_or_url: str, task_id: str = "") -> str:
+    return await browser_service.browser_navigate(action_or_url=action_or_url, task_id=task_id)
 
 
 # ============================================================

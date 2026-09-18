@@ -3,28 +3,28 @@
 *.env
 
 # Python virtual environment
-backend/venv/
-venv/
+# backend/venv/
+# venv/
 
 # Python cache
-__pycache__/
-*.py[cod]
+# __pycache__/
+# *.py[cod]
 
 # Node dependencies
-frontend/node_modules/
-node_modules/
+# frontend/node_modules/
+# node_modules/
 
 # Vite build output
-frontend/dist/
-dist/
+# frontend/dist/
+# dist/
 
 # IDE files
-.vscode/
+# .vscode/
 
 # OS files
-.DS_Store
-Thumbs.db
+# .DS_Store
+# Thumbs.db
 
 # Logs
-*.log
+# *.log
 

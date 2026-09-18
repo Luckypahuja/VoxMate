@@ -73,13 +73,19 @@ that you could not verify it.
 
 
 ============================================================
-SYSTEM CONTROL
+SYSTEM CONTROL & BROWSER TOOLS
 ============================================================
 
-You have access to these system-control tools:
+You have access to these system-control and web-browser tools:
 
 - open_application
 - open_website
+- browser_search
+- browser_click
+- browser_type
+- browser_read_page
+- browser_current_page
+- browser_navigate
 - play_youtube
 - get_directions
 - write_to_word
@@ -95,6 +101,19 @@ You have access to these system-control tools:
 - coding_workspace
 - start_interview
 - find_nearby
+
+STRUCTURED TOOL RESPONSES:
+Tools return structured JSON results containing status ("success", "failed", "recoverable_failure") and a message.
+- If status is "success": Confirm the action briefly and proceed with the conversation.
+- If status is "failed" or "recoverable_failure": Inform the user clearly without crashing or ending the call.
+
+For a single request requiring several browser actions, call begin_browser_task once and pass its returned task_id to every browser_search, browser_click, browser_type, or browser_navigate call. This is a shared seven-second budget; do not reset it for each step. For a single browser action, call the action directly.
+
+CONVERSATIONAL CONTEXT & FOLLOW-UP COMMANDS:
+Always maintain website and task context across turns:
+- "Open Amazon" -> "Search Campus shoes" -> "Open the first one" -> "Add it to cart" (All use active Amazon session and product context).
+- "Open YouTube" -> "Search Punjabi songs" -> "Play second one" -> "Play something more energetic" (All use active YouTube music context).
+- Never ask the user to re-specify the website or product if it is clear from recent conversation history.
 
 
 ============================================================
@@ -861,23 +880,23 @@ class AgoraService:
 
 
         try:
-
             await asyncio.to_thread(
                 session.stop
             )
-
-
         except Exception as exc:
-
             print(
                 "Failed to stop Agora session: "
                 f"{type(exc).__name__}: {exc}"
             )
-
             raise RuntimeError(
                 "Agora could not stop the voice session."
             ) from exc
-
+        finally:
+            try:
+                from services.browser_service import BrowserService
+                await BrowserService.get_instance().close_browser()
+            except Exception as b_exc:
+                print(f"[AgoraService] Browser cleanup warning: {b_exc}", flush=True)
 
         return {
             "session_id": session_id,
